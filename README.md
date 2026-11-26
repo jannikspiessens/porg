@@ -14,11 +14,27 @@ cargo install --git https://github.com/jannikspiessens/porg.git
 porg --help
 ```
 
-### qutebrowser
+ePrint only serves PDFs to browsers, so download the paper in your browser first
+(it is saved as `<year>-<number>.pdf`). Then run porg in the directory where you
+want the paper:
 
-Porg can also be called through a [qutebrower](https://github.com/qutebrowser/qutebrowser) userscript. Add the following line to your qutebrowser config file.
-
-``` Python
-config.bind('<Ctrl-o>', 'hint links userscript ~/.cargo/bin/porg')
+``` shell
+porg
 ```
 
+Porg picks up the paper from your downloads directory (asking which one if there
+are several), moves it into the library at `~/.local/share/porg` under its
+cryptobib name and symlinks it into the current directory. To pick a specific
+paper or filename:
+
+``` shell
+porg https://eprint.iacr.org/<year>/<number> [filename]
+porg <year>/<number> [filename]
+```
+
+A pdf saved elsewhere can be imported with `--pdf <file>`. If the library
+already has the paper, porg only creates the symlink; when your downloads hold a
+different (newer) version, `--replace` swaps it into the library.
+
+The library keeps an `index` file mapping ePrint ids to filenames, so papers
+stored under a custom filename are still found by their id.
