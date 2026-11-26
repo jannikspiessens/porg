@@ -23,7 +23,7 @@ porg
 ```
 
 Porg picks up the paper from your downloads directory (asking which one if there
-are several), moves it into the library at `~/.local/share/porg` under its
+are several; answer `all` to take them all), moves it into the library at `~/.local/share/porg` under its
 cryptobib name and symlinks it into the current directory. To pick a specific
 paper or filename:
 
@@ -32,7 +32,8 @@ porg https://eprint.iacr.org/<year>/<number> [filename]
 porg <year>/<number> [filename]
 ```
 
-A pdf saved elsewhere can be imported with `--pdf <file>`. If the library
+`porg --all` adds every ePrint paper in your downloads to the library at once
+(without symlinking them). A pdf saved elsewhere can be imported with `--pdf <file>`. If the library
 already has the paper, porg only creates the symlink; when your downloads hold a
 different (newer) version, `--replace` swaps it into the library.
 

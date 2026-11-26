@@ -47,7 +47,14 @@ struct Args {
         long,
         help = "Replace the paper in the library with a different version from your downloads"
     )]
-    replace: bool
+    replace: bool,
+
+    #[arg(
+        short, long,
+        conflicts_with_all = ["link", "name", "pdf", "open"],
+        help = "Add all papers in your downloads to the library, without symlinking them"
+    )]
+    all: bool
 }
 
 // A pdf in the downloads directory as saved by the browser: "<year>-<number>.pdf"
@@ -160,31 +167,35 @@ fn find_downloads(dir: &Path) -> Vec<Download> {
     downloads
 }
 
-fn choose_download(downloads: &[Download]) -> Result<String, Error> {
+// Ask which papers in the downloads to use
+fn choose_downloads(downloads: &[Download]) -> Result<Vec<String>, Error> {
     let mut papers: Vec<&str> = vec![];
     for d in downloads {
         if !papers.contains(&d.id.as_str()) { papers.push(&d.id); }
     }
     let choice = match papers.len() {
         0 => return Err("no eprint papers found in your downloads".into()),
-        1 => papers[0],
+        1 => vec![papers[0]],
         _ => {
             for (i, id) in papers.iter().enumerate() {
                 println!("{}: {id}", i + 1);
             }
-            print!("Which paper? [1] ");
+            print!("Which paper? (number or 'all') [1] ");
             io::stdout().flush()?;
             let mut line = String::new();
             io::stdin().read_line(&mut line)?;
-            let i = match line.trim() {
-                "" => 1,
-                s => s.parse::<usize>().ok().filter(|i| (1..=papers.len()).contains(i))
-                    .ok_or("invalid choice")?,
-            };
-            papers[i - 1]
+            match line.trim() {
+                "" => vec![papers[0]],
+                "a" | "all" => papers,
+                s => {
+                    let i = s.parse::<usize>().ok().filter(|i| (1..=papers.len()).contains(i))
+                        .ok_or("invalid choice")?;
+                    vec![papers[i - 1]]
+                },
+            }
         },
     };
-    Ok(choice.to_string())
+    Ok(choice.into_iter().map(str::to_string).collect())
 }
 
 // Returns the cryptobib filename and the contents of the data file
@@ -227,28 +238,14 @@ fn move_file(src: &Path, dest: &Path) -> io::Result<()> {
     })
 }
 
-fn run() -> Result<(), Error> {
-    let home_dir = dirs::home_dir().ok_or("Unable to find home directory")?;
-    let mut library = Library::open(home_dir.join(".local/share/porg"))?;
-
-    let args = Args::parse();
-    if let Some(pdf) = &args.pdf {
-        if !is_pdf(pdf) { return Err(format!("{} is not a pdf", pdf.display()).into()); }
-    }
-    let downloads = dirs::download_dir().map(|dir| find_downloads(&dir)).unwrap_or_default();
-
-    let id = match &args.link {
-        Some(link) => parse_paper(link).unwrap_or_else(|| Args::command().error(
-            ErrorKind::ValueValidation,
-            format!(r#"<PAPER> must have the form "{SCHEME}{HOST}/<year>/<number>" or "<year>/<number>""#)
-        ).exit()),
-        None => choose_download(&downloads)?,
-    };
+// Add paper id to the library from pdf or the downloads, returns its path in the library
+fn add_paper(library: &mut Library, id: &str, name: Option<&str>, pdf: Option<&Path>,
+             downloads: &[Download], replace: bool) -> Result<PathBuf, Error> {
     let copies: Vec<&Path> = downloads.iter()
         .filter(|d| d.id == id).map(|d| d.path.as_path()).collect();
     // the pdf to import, and whether it is moved (downloads) or copied (--pdf)
-    let source = match &args.pdf {
-        Some(pdf) => Some((pdf.as_path(), false)),
+    let source = match pdf {
+        Some(pdf) => Some((pdf, false)),
         None => copies.first().map(|&path| (path, true)),
     };
     let import = |dest: &Path| -> io::Result<()> {
@@ -257,12 +254,12 @@ fn run() -> Result<(), Error> {
     };
 
     let mut added = false;
-    let filename = match library.filename_of(&id) {
+    let filename = match library.filename_of(id) {
         Some(filename) => filename.to_string(),
         None => {
-            let (cryptobib, data) = get_metadata(&id)?;
-            let filename = args.name.clone().unwrap_or(cryptobib);
-            if let Some(other) = library.other_id(&id, &filename) {
+            let (cryptobib, data) = get_metadata(id)?;
+            let filename = name.map(str::to_string).unwrap_or(cryptobib);
+            if let Some(other) = library.other_id(id, &filename) {
                 return Err(format!(
                     "{filename} is already used by {other}, choose another filename"
                 ).into());
@@ -281,7 +278,7 @@ fn run() -> Result<(), Error> {
                 added = true;
                 println!("added {id} to the library as {filename}");
             }
-            library.add(&id, &filename, &data)?;
+            library.add(id, &filename, &data)?;
             filename
         }
     };
@@ -290,7 +287,7 @@ fn run() -> Result<(), Error> {
     match source {
         _ if added => {},
         Some((src, _)) if src.is_file() && !same_content(src, &path) => {
-            if args.replace {
+            if replace {
                 import(&path)?;
                 println!("replaced {filename} with {}", src.display());
             } else {
@@ -307,6 +304,60 @@ fn run() -> Result<(), Error> {
         if copy.is_file() && same_content(copy, &path) { fs::remove_file(copy)?; }
     }
 
+    Ok(path)
+}
+
+fn run() -> Result<(), Error> {
+    let home_dir = dirs::home_dir().ok_or("Unable to find home directory")?;
+    let mut library = Library::open(home_dir.join(".local/share/porg"))?;
+
+    let args = Args::parse();
+    if let Some(pdf) = &args.pdf {
+        if !is_pdf(pdf) { return Err(format!("{} is not a pdf", pdf.display()).into()); }
+    }
+    let downloads = dirs::download_dir().map(|dir| find_downloads(&dir)).unwrap_or_default();
+
+    if args.all {
+        let mut ids: Vec<&str> = downloads.iter().map(|d| d.id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() { return Err("no eprint papers found in your downloads".into()); }
+        let failed = ids.iter().filter(|&&id| {
+            add_paper(&mut library, id, None, None, &downloads, args.replace)
+                .inspect_err(|e| eprintln!("porg: {id}: {e}")).is_err()
+        }).count();
+        if failed > 0 {
+            return Err(format!("{failed} of {} papers could not be added", ids.len()).into());
+        }
+        return Ok(());
+    }
+
+    let ids = match &args.link {
+        Some(link) => vec![parse_paper(link).unwrap_or_else(|| Args::command().error(
+            ErrorKind::ValueValidation,
+            format!(r#"<PAPER> must have the form "{SCHEME}{HOST}/<year>/<number>" or "<year>/<number>""#)
+        ).exit())],
+        None => choose_downloads(&downloads)?,
+    };
+    if let [id] = &ids[..] {
+        return add_and_link(&mut library, id, &args, &downloads);
+    }
+    let failed = ids.iter().filter(|id| {
+        add_and_link(&mut library, id, &args, &downloads)
+            .inspect_err(|e| eprintln!("porg: {id}: {e}")).is_err()
+    }).count();
+    if failed > 0 {
+        return Err(format!("{failed} of {} papers could not be added", ids.len()).into());
+    }
+    Ok(())
+}
+
+// Add paper id to the library and symlink it into the current directory
+fn add_and_link(library: &mut Library, id: &str, args: &Args, downloads: &[Download])
+    -> Result<(), Error> {
+    let path = add_paper(library, id, args.name.as_deref(), args.pdf.as_deref(),
+                         downloads, args.replace)?;
+    let filename = path.file_name().unwrap().to_string_lossy();
     let local_path = Path::new(args.name.as_deref().unwrap_or(&filename));
     match fs::read_link(local_path) {
         Ok(target) if target == path => {},
